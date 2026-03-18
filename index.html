@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>AR 視覺效果：手勢控制 Cube</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; touch-action: none; }
+
+        /* 全螢幕背景 Webcam 影像 (呢個就係你嘅「現實背景」) */
+        #fullScreenWebcam {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover; /* 確保填滿整個畫面 */
+            transform: scaleX(-1); /* 鏡像處理，左右方向正確 */
+            z-index: 1; /* 放喺最底層 */
+            display: none; /* 預設隱藏，等有畫面先顯示 */
+        }
+        
+        /* Three.js 嘅 3D 畫布 (會透明背景，顯示 #fullScreenWebcam) */
+        canvas { 
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100vw; 
+            height: 100vh; 
+            z-index: 2; /* 浮喺 Webcam 上面 */
+        }
+
+        /* 左下角細細個嘅手部偵測 Preview (俾自己睇) */
+        #handPreviewWebcam { 
+            position: absolute; 
+            bottom: 20px; 
+            left: 20px; 
+            width: 120px; 
+            height: auto; 
+            border: 2px solid #00ffcc; 
+            border-radius: 8px; 
+            transform: scaleX(-1); /* 鏡像 */
+            z-index: 5;
+            display: none; /* 預設隱藏，等有畫面先顯示 */
+        }
+
+        #msg {
+            position: absolute;
+            top: 40px;
+            width: 100%;
+            text-align: center;
+            color: #00ffcc;
+            font-family: sans-serif;
+            font-weight: bold;
+            text-shadow: 1px 1px 2px #000;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+    <div id="msg">手勢控制 AR Cube！</div>
+    
+    <video id="fullScreenWebcam" autoplay playsinline></video>
+    
+    <video id="handPreviewWebcam" autoplay playsinline></video>
+
+    <script>
+        // 兩個 Video 元素，一個做背景，一個俾 MediaPipe 用
+        const fullScreenVideoElement = document.getElementById('fullScreenWebcam');
+        const handPreviewVideoElement = document.getElementById('handPreviewWebcam');
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        
+        // --- 核心改動 1: 設定 Three.js 渲染器為透明背景 ---
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }); // alpha: true 最重要
+        renderer.setClearColor(0x000000, 0); // 將背景顏色設為完全透明
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio); 
+        document.body.appendChild(renderer.domElement);
+
+        const cube = new THREE.Mesh(
+            new THREE.BoxGeometry(1.5, 1.5, 1.5), 
+            new THREE.MeshNormalMaterial()
+        );
+        scene.add(cube);
+        camera.position.z = 5; // 離鏡頭遠啲，睇落自然啲
+
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.6,
+            minTrackingConfidence: 0.6
+        });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmark = results.multiHandLandmarks[0][8]; // 食指尖
+                cube.rotation.y = (0.5 - landmark.x) * 10;
+                cube.rotation.x = (landmark.y - 0.5) * 10;
+
+                // 根據食指 Z 軸位置調整 Cube 大小，模仿遠近
+                // MediaPipe 的 Z 軸越細（負數越大），代表越靠近鏡頭
+                const scaleFactor = 1 + Math.abs(landmark.z * 2); // 乘以 2 放大效果
+                cube.scale.set(scaleFactor, scaleFactor, scaleFactor);
+            } else {
+                // 如果偵測唔到手，Cube 會慢慢回到原始大小
+                cube.scale.lerp(new THREE.Vector3(1.5, 1.5, 1.5), 0.05); // Lerp 慢慢變
+            }
+        });
+
+        // --- 核心改動 2: Camera Utility 只用一個 Video 喂俾 MediaPipe ---
+        // 我哋用 fullScreenVideoElement 嚟做背景，同時亦用佢嚟餵俾 MediaPipe
+        const cameraUtils = new Camera(fullScreenVideoElement, { // 用 fullScreenVideoElement 餵俾 MediaPipe
+            onFrame: async () => { 
+                await hands.send({ image: fullScreenVideoElement }); 
+                // 當有畫面時，先顯示 Webcam 元素
+                fullScreenVideoElement.style.display = 'block';
+                handPreviewVideoElement.style.display = 'block'; // 如果你想睇手部 Preview
+            },
+            width: 640, height: 480 // 標準解析度
+        });
+        cameraUtils.start();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            cube.rotation.z += 0.005; 
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
